@@ -654,6 +654,51 @@ aprovação humana. Use middleware para regras que devem valer para várias
 ferramentas ou para toda a execução, não para a lógica normal de uma única
 função.
 
+### Planejamento com `TodoListMiddleware`
+
+O `TodoListMiddleware` disponibiliza ao modelo a ferramenta `write_todos`.
+Cada chamada substitui a lista de tarefas no estado; cada item tem `content`
+e um status como `pending`, `in_progress` ou `completed`.
+
+```python
+from langchain.agents.middleware import TodoListMiddleware
+
+agent = create_agent(
+    model=model,
+    tools=tools,
+    middleware=[TodoListMiddleware()],
+)
+```
+
+O middleware fornece a ferramenta, mas quem decide chamá-la é o modelo. Nas
+instruções padrão, ela é indicada para trabalho complexo com várias etapas.
+No Sidekick, uma tarefa de pesquisa não gerou chamadas espontâneas; quando o
+pedido mencionou `write_todos`, o modelo criou e atualizou a lista. São duas
+verificações diferentes: conseguir usar a ferramenta quando solicitada e
+decidir usá-la sem instrução explícita.
+
+Para investigar uma execução com `version="v2"`, examine as chamadas e o
+estado final:
+
+```python
+chamadas = [
+    chamada
+    for mensagem in response.value["messages"]
+    for chamada in getattr(mensagem, "tool_calls", [])
+    if chamada["name"] == "write_todos"
+]
+
+print("Chamadas:", len(chamadas))
+for chamada in chamadas:
+    print(chamada["args"])
+print("Lista final:", response.value.get("todos", []))
+```
+
+Uma chamada registrada mostra o que o modelo solicitou. Confira também as
+mensagens da ferramenta e o estado final para confirmar o que foi aplicado.
+Uma tarefa marcada como concluída não comprova, por si só, que o resultado
+esteja correto.
+
 ## Provedores, credenciais e visualização
 
 O modelo é uma dependência configurável. A mesma abstração de chat pode se
@@ -731,6 +776,33 @@ pode ser stdio, HTTP ou outro suportado pelo servidor. O ponto importante é
 que o agente recebe as ferramentas descobertas, mas a execução continua sendo
 feita pelo servidor externo.
 
+### Sessão do `MCPAdapter` e ferramentas próprias
+
+O `MCPAdapter` entrega ferramentas assíncronas. Use `await agent.ainvoke(...)`;
+a chamada síncrona pode falhar com `StructuredTool does not support sync
+invocation`. Em um notebook, o `await` pode ser usado diretamente na célula.
+
+Para um navegador que precisa manter a página entre chamadas, mantenha o
+adaptador conectado durante a execução do agente. No exemplo abaixo,
+`config_mcp`, `model`, `tools` e `entrada` já foram definidos:
+
+```python
+from langchain.mcp import MCPAdapter
+
+async with MCPAdapter(config_mcp) as adapter:
+    mcp_tools = await adapter.list_tools()
+    agent = create_agent(model=model, tools=tools + mcp_tools)
+    response = await agent.ainvoke(entrada, version="v2")
+
+print(response.value["messages"][-1].content)
+```
+
+`tools + mcp_tools` preserva as ferramentas próprias e acrescenta as
+descobertas no servidor. Reinicializar `tools = []` em outra execução da
+célula apaga as referências anteriormente adicionadas à lista. Fora do bloco,
+o adaptador libera a conexão; uma tarefa posterior que dependa da mesma sessão
+precisa ser executada enquanto ela estiver aberta.
+
 ### Automação de navegador
 
 Uma ferramenta de navegador pode abrir páginas, clicar, preencher campos e
@@ -742,6 +814,40 @@ ações irreversíveis devem pedir confirmação e o agente deve saber quando
 devolver o controle a uma pessoa. Se a sessão do servidor for encerrada entre
 duas chamadas, cookies e abas podem desaparecer; por isso, tarefas longas
 devem manter a sessão aberta e fechá-la explicitamente ao final.
+
+#### Ler a página antes de decidir
+
+Um fluxo útil para um assistente genérico é **abrir a página → ler o
+snapshot → decidir se precisa interagir ou responder**. O snapshot do
+Playwright MCP descreve conteúdo e elementos acessíveis, incluindo referências
+para clicar ou preencher campos. As referências podem deixar de valer quando
+a página muda; obtenha um novo snapshot antes de continuar.
+
+Na execução do Sidekick, a navegação retornou um caminho para um arquivo de
+snapshot. A chamada explícita a `playwright_browser_snapshot`, sem `filename`,
+retornou o conteúdo ao agente. Os nomes podem variar conforme a configuração
+do adaptador; confira os nomes das ferramentas carregadas. Um caminho de
+arquivo, por si só, não é o conteúdo da página. Evite pedir ao modelo que
+adivinhe seletores ou escreva JavaScript quando o conteúdo do snapshot já
+responde à tarefa.
+
+Para depurar, compare em ordem a solicitação do modelo, o resultado de cada
+ferramenta e a resposta final. Uma navegação bem-sucedida não prova que o
+agente leu a página; uma resposta plausível não prova que ela veio da fonte.
+Confira também datas, links e detalhes da resposta contra o conteúdo retornado.
+
+No teste local, o Qwen recebeu um snapshot completo e terminou uma vez com
+resposta vazia. Com `ChatOllama(..., reasoning=False)`, houve uma execução
+bem-sucedida, mas isso não demonstrou que o modo de raciocínio era a única
+causa. Compare o mesmo modelo, entrada e ferramentas em várias execuções antes
+de adotar uma configuração como correção geral. Snapshots grandes também
+aumentam o contexto; avalie tamanho e conteúdo efetivo antes de atribuir uma
+falha ao limite de tokens.
+
+Referências: [Playwright MCP: snapshots](https://playwright.dev/mcp/snapshots)
+e [Playwright MCP: execução de código](https://playwright.dev/mcp/tools/code-execution).
+Os exemplos do Sidekick foram observados com LangChain 1.5.2, LangGraph
+1.2.24, langchain-ollama 1.2.0 e FastMCP 4.2.5; interfaces podem mudar.
 
 ## Deep Agents: planejamento e trabalho longo
 
