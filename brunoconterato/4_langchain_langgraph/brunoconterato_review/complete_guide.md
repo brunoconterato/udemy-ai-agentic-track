@@ -1,23 +1,12 @@
 # Guia completo — LangChain `create_agent`, Tools, Middleware, Memória, HITL e Gradio
 
-Guia de estudo e implementação · LangChain 1.x, LangGraph, MCP e Gradio · Revisado em dezembro de 2026
+Guia de estudo e implementação · APIs atuais do LangChain 1.x, LangGraph e Gradio · Revisado em novembro de 2026
 
 O foco é entender onde cada componente é definido, como é conectado ao agente e como seu resultado chega ao próximo componente.
 
-## Início rápido
-
-Para usar os exemplos básicos em um projeto com `uv`:
-
-```bash
-uv add "langchain>=1.4.6" langgraph langchain-openai gradio
-export OPENAI_API_KEY="sua-chave"
-```
-
-A seção 3 explica a instalação; MCP e Deep Agents têm pré-requisitos próprios nas seções 5.7 e 11.8.
-
 ## 1. O que você vai aprender
 
-O guia começa pelo agente e suas tools, passa por memória, middleware, aprovação humana (HITL) e Gradio, e apresenta grafos, MCP e Deep Agents para tarefas mais amplas.
+O guia apresenta tools, memória, middleware e aprovação humana (HITL), até a integração do agente com uma interface Gradio.
 
 ## 2. Mapa completo da arquitetura
 
@@ -101,40 +90,6 @@ result = agent.invoke({
     ]})
 print(result["messages"][-1].content)
 ```
-
-### Saída estruturada
-
-Quando outro programa precisa de campos específicos, defina um **schema**: um formato com nomes e tipos esperados. Aqui usamos `BaseModel`, do Pydantic:
-
-```python
-from pydantic import BaseModel
-
-class Resumo(BaseModel):
-    tema: str
-    resumo: str
-
-agente_resumo = create_agent(model=MODEL, response_format=Resumo)
-resultado = agente_resumo.invoke({
-    "messages": [{"role": "user", "content": "Resuma o que é Python em uma frase."}]
-})
-print(resultado["structured_response"].resumo)
-```
-
-`response_format` descreve a saída; `structured_response` contém o objeto validado. O formato válido não garante que o conteúdo seja verdadeiro. O suporte depende do modelo e da estratégia de saída estruturada usada pela integração.
-
-### Execução assíncrona
-
-`invoke` espera o resultado de forma síncrona. `ainvoke` é a alternativa para um fluxo assíncrono e deve ser aguardado com `await`:
-
-```python
-async def conversar():
-    resultado = await agent.ainvoke({
-        "messages": [{"role": "user", "content": "Olá"}]
-    })
-    return resultado["messages"][-1].content
-```
-
-Em Jupyter, execute `await conversar()` em uma célula. Em um script comum, use `asyncio.run(conversar())` no ponto de entrada. Ferramentas que só oferecem execução assíncrona exigem esse fluxo. Mais adiante veremos um exemplo com MCP.
 
 ### Quem executa o quê?
 
@@ -264,123 +219,6 @@ for evento in agente_tarefas.stream(
 Cada chamada de `escrever` produz um evento durante a tool; o `return` continua sendo o resultado enviado ao modelo. Essas mensagens aparecem somente se o modelo chamar a tool. Neste exemplo, organizar é apenas normalizar espaços: substitua essa linha pelo trabalho real. Uma tool que usa `get_stream_writer()` precisa ser executada no contexto do agente ou grafo.
 
 O modo `custom` transmite somente os eventos personalizados; na seção 9.8, combinaremos esses eventos com a resposta do agente em uma interface.
-
-### 5.6. Ler as chamadas e os resultados
-
-Em um resultado padrão, `result["messages"]` contém as mensagens do turno. Uma `AIMessage` pode propor chamadas em `tool_calls`; a `ToolMessage` seguinte informa o resultado ao modelo. Use `getattr` porque nem toda mensagem possui `tool_calls`:
-
-```python
-for mensagem in result["messages"]:
-    for chamada in getattr(mensagem, "tool_calls", []):
-        print("Chamada:", chamada["name"], chamada["args"])
-    if mensagem.type == "tool":
-        print("Resultado:", mensagem.content)
-```
-
-A chamada mostra a intenção do modelo; confira também a resposta da tool e compare-a com a resposta final. Uma resposta plausível ou uma tool chamada não comprovam, por si só, que a tarefa foi concluída.
-
-### 5.7. MCP: ferramentas em outro processo
-
-MCP é um protocolo para um servidor expor ferramentas a um cliente. O cliente as descobre e o agente as solicita como as demais tools. Para o exemplo, é necessário um servidor MCP configurado e, para Playwright, Node.js e `npx`. Instale também o suporte MCP:
-
-```bash
-uv add "langchain[mcp]"
-```
-
-A configuração abaixo inicia o Playwright MCP. Como o navegador guarda a página atual entre chamadas, mantenha a conexão aberta durante toda a tarefa:
-
-```python
-from langchain.mcp import MCPAdapter
-
-config_mcp = {
-    "mcpServers": {
-        "playwright": {
-            "command": "npx",
-            "args": ["-y", "@playwright/mcp@latest", "--isolated"],
-        }
-    }
-}
-
-async def pesquisar_pagina():
-    async with MCPAdapter(config_mcp) as adapter:
-        mcp_tools = await adapter.list_tools()
-        agente_web = create_agent(
-            model=MODEL,
-            tools=[somar] + mcp_tools,
-            system_prompt=(
-                "Abra a página, leia seu snapshot e informe a fonte. "
-                "Se não encontrar a informação, explique."
-            ),
-        )
-        resultado = await agente_web.ainvoke({
-            "messages": [{"role": "user", "content": "Acesse https://www.python.org e descreva a página."}]
-        })
-        return resultado["messages"][-1].content
-
-# Em Jupyter: resposta = await pesquisar_pagina()
-```
-
-A lista `[somar] + mcp_tools` reúne a tool local da seção 5.1 com as descobertas pelo MCP. Não sobrescreva sua lista de tools próprias sem querer. O contexto `async with` fecha a conexão ao sair; mantenha nele todas as chamadas que precisam da mesma sessão.
-
-O Playwright MCP pode fornecer um **snapshot**: representação textual dos elementos acessíveis, incluindo referências para interação. Se a navegação devolver apenas o caminho de um arquivo, peça um snapshot explícito sem `filename` e confira se o conteúdo chegou ao modelo. Depois de mudanças na página, obtenha novas referências. Use JavaScript quando necessário, evitando adivinhar seletores. Consulte a [documentação de snapshots](https://playwright.dev/mcp/snapshots).
-
-MCP não fornece busca na internet automaticamente: para pesquisar sem uma URL, registre também uma ferramenta de busca adequada. Login, CAPTCHA e páginas inacessíveis podem exigir intervenção humana.
-
-### 5.8. Do agente pronto ao grafo explícito
-
-`create_agent` usa LangGraph internamente. Para controlar cada etapa, você pode montar um grafo com **estado**, **nós** (funções) e **arestas** (ligações entre etapas). O exemplo não precisa de modelo:
-
-```python
-from typing import TypedDict
-from langgraph.graph import START, END, StateGraph
-
-class Estado(TypedDict):
-    pergunta: str
-    resposta: str
-
-def responder(estado: Estado) -> dict:
-    return {"resposta": f"Recebi: {estado['pergunta']}"}
-
-builder = StateGraph(Estado)
-builder.add_node("responder", responder)
-builder.add_edge(START, "responder")
-builder.add_edge("responder", END)
-grafo = builder.compile()
-
-print(grafo.invoke({"pergunta": "Olá", "resposta": ""})["resposta"])
-```
-
-O nó recebe o estado e retorna apenas os campos alterados. Por padrão, uma atualização substitui o valor anterior. Um **reducer** define outra regra, como acumular uma lista:
-
-```python
-import operator
-from typing import Annotated
-
-class EstadoComHistorico(TypedDict):
-    historico: Annotated[list[str], operator.add]
-```
-
-Nesse estado, uma atualização `{"historico": ["nova etapa"]}` é concatenada à lista existente. Arestas condicionais podem escolher o próximo nó conforme o estado; use-as quando precisar controlar ramificações e loops explicitamente.
-
-Por exemplo, um roteador pode escolher entre responder e encerrar. Este exemplo usa o `Estado` e a função `responder` definidos acima:
-
-```python
-def escolher(estado: Estado) -> str:
-    return "responder" if estado["pergunta"].strip() else "fim"
-
-builder = StateGraph(Estado)
-builder.add_node("responder", responder)
-builder.add_conditional_edges(START, escolher, {
-    "responder": "responder",
-    "fim": END,
-})
-builder.add_edge("responder", END)
-grafo_condicional = builder.compile()
-
-print(grafo_condicional.invoke({"pergunta": "Olá", "resposta": ""}))
-```
-
-O retorno de `escolher` é uma chave do mapa de destinos. Com pergunta vazia, o grafo termina sem chamar `responder`.
 
 ## 6. `AgentState`, `Context`, `Checkpointer`, `Store` e `ToolRuntime`
 
@@ -686,31 +524,6 @@ agent = create_agent(
 ```
 
 Existem também middlewares de retry, tratamento de erros, proteção de dados e limites de execução.
-
-### 7.5. Planejamento com `TodoListMiddleware`
-
-O middleware disponibiliza a ferramenta `write_todos`, que cria e atualiza uma lista estruturada no estado. Cada chamada substitui a lista inteira; itens usam `content` e estados como `pending`, `in_progress` e `completed`.
-
-```python
-from langchain.agents.middleware import TodoListMiddleware
-
-agente_planejador = create_agent(
-    model=MODEL,
-    tools=[somar],
-    middleware=[TodoListMiddleware()],
-)
-resultado = agente_planejador.invoke({
-    "messages": [{"role": "user", "content": (
-        "Use write_todos para planejar e acompanhar as etapas: "
-        "some 20 e 30 e explique o resultado."
-    )}]
-})
-print("Lista final:", resultado.get("todos", []))
-```
-
-O modelo decide se chama a ferramenta. O exemplo pede seu uso explicitamente para facilitar a observação; o uso espontâneo em outra tarefa é uma verificação separada. Veja as mensagens conforme a seção 5.6 e procure chamadas `write_todos` e seus resultados. Uma tarefa `completed` registra o estado informado pelo agente, não valida a correção do trabalho.
-
-Na seção 9.8, o painel exibirá **eventos emitidos por uma tool**. Esses eventos são diferentes da lista estruturada mantida no estado; os dois mecanismos podem ser combinados, mas o painel não lê `todos` automaticamente.
 
 ## 8. Human-in-the-Loop: o que realmente acontece
 
@@ -1577,78 +1390,6 @@ decision = {
 ```
 
 O texto será fornecido como resultado sintético da tool, sem executar sua implementação. Para uma interface Gradio, bastaria utilizar um campo de resposta humana e um callback que criasse esse `decision`, reutilizando `resume_agent()`.
-
-### 11.6. Limites e avaliação da resposta
-
-Ferramentas podem falhar por timeout, indisponibilidade ou dados ausentes. Retry é apropriado para falhas transitórias, com limite de tentativas; ações com efeito externo precisam considerar idempotência para evitar duplicações. Limites de chamadas e tempo também ajudam a evitar loops.
-
-Uma aplicação pode comparar resultado e critério de sucesso antes de concluir:
-
-```text
-pedido + critério → agente trabalha → conferir evidências
-                                      ├─ suficiente → responder
-                                      └─ insuficiente → corrigir ou informar falha
-```
-
-Para fatos obtidos em uma página, compare datas, títulos e links com o resultado da tool. Para um arquivo, verifique o próprio arquivo. Um avaliador baseado em modelo pode ajudar, mas também pode errar; estabeleça um limite de tentativas e não confunda formato válido com evidência correta.
-
-### 11.7. Quando usar cada camada
-
-- **LangChain Core:** mensagens, modelos e tools como blocos de construção.
-- **`create_agent`:** loop pronto entre modelo e tools; foi o foco deste guia.
-- **LangGraph:** grafo explícito quando você precisa controlar etapas, estado e decisões, como na seção 5.8.
-- **Deep Agents:** uma camada com recursos adicionais para tarefas longas, como planejamento, arquivos e delegação.
-
-As camadas se complementam. Comece pela menor que satisfaça a tarefa e aumente o controle quando necessário.
-
-### 11.8. Deep Agents, subagentes e skills
-
-Deep Agents é uma biblioteca separada que reúne recursos para trabalho com várias etapas. Instale-a no projeto quando for usar esta seção:
-
-```bash
-uv add deepagents
-```
-
-Um exemplo mínimo usa o mesmo `MODEL` da seção 3:
-
-```python
-from deepagents import create_deep_agent
-
-pesquisador = create_deep_agent(model=MODEL)
-resultado = pesquisador.invoke({
-    "messages": [{"role": "user", "content": "Organize um plano para estudar Python."}]
-})
-print(resultado["messages"][-1].content)
-```
-
-O Deep Agent oferece recursos de planejamento e arquivos conforme a configuração; um backend de arquivos em memória não equivale a persistência em disco. Para pesquisar na web, forneça uma ferramenta de busca ou navegador apropriada. Consulte a [documentação de Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview).
-
-Um **subagente** recebe uma parte delimitada da tarefa e devolve seu resultado ao agente principal. Ele pode ter instruções, ferramentas e contexto próprios; não pressuponha que recebeu todo o histórico. Por exemplo, registre um especialista que usa a tool `somar` da seção 5.1:
-
-```python
-calculista = {
-    "name": "calculista",
-    "description": "Resolve somas e explica o resultado.",
-    "system_prompt": "Use a ferramenta de soma e explique o cálculo.",
-    "tools": [somar],
-}
-coordenador = create_deep_agent(model=MODEL, subagents=[calculista])
-```
-
-O agente principal pode delegar ao especialista; o registro não obriga essa delegação. Defina ferramentas e permissões conforme a tarefa.
-
-Uma **skill** reúne instruções reutilizáveis, normalmente em uma pasta com `SKILL.md`. Ela apresenta nome, descrição e instruções; o agente pode carregar seu conteúdo quando relevante, em vez de manter todas as instruções completas no contexto inicial. Exemplo do arquivo:
-
-```markdown
----
-name: resumo-curto
-description: Resume textos em linguagem simples.
----
-
-Produza duas frases e preserve os fatos principais.
-```
-
-Para usá-la, configure o diretório de skills e um backend que consiga lê-lo. Veja [skills em Deep Agents](https://docs.langchain.com/oss/python/deepagents/skills) para os caminhos e opções do backend.
 
 ## 12. Testes práticos para validar o aprendizado
 
