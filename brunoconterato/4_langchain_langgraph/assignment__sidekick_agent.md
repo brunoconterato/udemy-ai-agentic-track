@@ -2,167 +2,84 @@
 
 ## Objetivo
 
-Desenvolva o **Sidekick**, um agente autônomo com LangChain capaz de receber uma tarefa e seus critérios de sucesso, planejar a execução, utilizar ferramentas e continuar trabalhando até que o objetivo seja atingido.
+Desenvolva o **Sidekick**, um assistente pessoal autônomo capaz de receber uma tarefa e seus critérios de sucesso, planejar a execução, utilizar ferramentas reais e verificar o resultado. O usuário define o que significa sucesso. O Sidekick decide como executar o trabalho, quando pedir ajuda e o que corrigir dentro dos limites disponíveis.
 
-Use `create_agent` como base principal da implementação.
+## Funcionalidades esperadas
 
-O agente deve ser um trabalhador baseado em `create_agent`, envolvido por um
-loop próprio que avalia o resultado e, quando necessário, devolve feedback ao
-agente para uma nova tentativa.
+### Interação e acompanhamento
 
-## Requisitos
+- Ofereça uma interface web de conversa em que o usuário possa informar separadamente a **tarefa** e os **critérios de sucesso**, iniciar a execução e consultar o resultado e a avaliação.
+- Em tarefas com várias etapas, crie e atualize um **plano de tarefas (Todo List)**. Mostre o progresso durante a execução, distinguindo itens pendentes, em andamento e concluídos.
+- Preserve o contexto da conversa, o plano e o trabalho já realizado entre ações, pausas e novas tentativas. Interprete referências como “daqui a um mês” com base na data atual.
 
-O Sidekick deve:
+### Ferramentas e ações
 
-- receber uma **tarefa** e **critérios de sucesso**;
-- criar e atualizar uma **Todo List**;
-- manter **memória/estado** durante a execução;
-- utilizar ferramentas reais;
-- permitir **Human-in-the-Loop**;
-- aplicar **guardrails**;
-- possuir um **limite de execução ou orçamento**;
-- submeter o resultado a um **Evaluator independente**.
+Escolha e combine os recursos necessários para cada pedido.
 
-O estado deve ser preservado entre chamadas de ferramenta e pausas. Quando o
-navegador ou o sistema de arquivos forem usados via MCP, mantenha as sessões
-ativas durante a execução para que o trabalho possa continuar do mesmo ponto.
+- **Pesquisa** — buscar informações na web e consultar a Wikipédia.
+- **Navegação** — abrir um navegador real, interagir com páginas e consultar informações atuais. Mantenha a janela disponível entre ações para que o usuário acompanhe a navegação e a tarefa continue do ponto em que parou.
+- **Arquivos** — ler, criar e atualizar arquivos na área de trabalho do agente, inclusive relatórios em Markdown.
+- **Notificação push** — enviar ao usuário a mensagem solicitada após sua aprovação.
 
-### Ferramentas obrigatórias
+### Intervenção humana
 
-Implemente acesso a:
+- **Aprovação de envio.** Antes de enviar uma notificação push, pause e mostre a mensagem proposta. Envie somente com aprovação. Se o usuário recusar, respeite a decisão e não envie a mensagem.
+- **Pedido de ajuda.** Quando depender de informação ou intervenção do usuário, explique o que falta e aguarde a resposta ou a ação necessária.
+- Nos dois casos, indique na interface que a tarefa está pausada e permita retomá-la com o contexto preservado. Uma pausa deixa a tarefa em aberto.
 
-- **Browser / Playwright** para navegação web;
-- **File System** para leitura e escrita de arquivos;
-- **Push Notification**, como Pushover, para notificar o usuário.
+### Proteção de dados e limites
 
-### Middleware
+- Oculte endereços de e-mail e números de cartão de crédito ao tratar dados pessoais. Use dados fictícios para testar essa proteção.
+- Se uma ferramenta falhar, considere a falha ao decidir como prosseguir. Tente outra abordagem quando possível ou informe o impedimento.
+- Limite a execução do agente a **30 chamadas ao modelo**. Ao atingir o limite, interrompa novas chamadas e informe o que ficou pendente, se houver.
 
-Utilize middleware para incluir:
+### Avaliação e novas tentativas
 
-- gerenciamento da Todo List;
-- proteção/redação de informações pessoais;
-- controle de orçamento, chamadas ou número máximo de passos.
+Verifique o resultado de cada tentativa considerando o pedido, os critérios de sucesso, as ações realizadas e a resposta produzida. Apresente a decisão e uma justificativa concreta, como “Ainda falta comparar os preços das três opções”.
 
-Também é recomendável tratar falhas de ferramentas como feedback para o
-modelo, permitindo recuperação sem encerrar o agente imediatamente.
+- Se os critérios forem atendidos, apresente o resultado e encerre a tarefa.
+- Se faltar uma contribuição do usuário, solicite ajuda antes de prosseguir.
+- Se houver algo a corrigir de forma autônoma, use o feedback para tentar novamente, respeitando o limite de chamadas e o máximo de **três tentativas no total**.
+- Se as tentativas acabarem sem sucesso, apresente o resultado disponível e indique quais critérios ficaram pendentes.
 
-### Human-in-the-Loop
+## Exemplos de utilização
 
-O agente deve poder pausar a execução para solicitar uma decisão humana e depois continuar utilizando o estado existente.
+### Pesquisa de voos
 
-### Evaluator
+**Tarefa** — Encontre um voo de ida e volta de Nova York para Londres, com partida daqui a cerca de um mês e retorno uma semana depois. Priorize o preço e, em seguida, a duração total. Se possível, evite itinerários com duas ou mais escalas. Salve as três melhores opções em `flights.md` e envie uma notificação push com a melhor opção e seu preço.
 
-Crie uma chamada separada a um LLM que receba:
+**Critérios de sucesso** — O arquivo contém três opções específicas, com companhia aérea, horários, preços e duração, e destaca a recomendação. A mensagem aprovada corresponde à primeira opção do arquivo.
 
-```text
-Tarefa + Critérios de sucesso + Resultado
-```
+**Durante a execução** — Acompanhe a pesquisa e a comparação no plano. Na pausa, confira a mensagem antes de aprovar. Ao final, abra o arquivo e compare a recomendação com a notificação recebida e a avaliação apresentada.
 
-e retorne uma avaliação estruturada.
+### Outras tarefas
 
-Exemplo:
+| Pedido | Como verificar o resultado |
+| --- | --- |
+| Acesse o [Hacker News](https://news.ycombinator.com/) e informe o título da notícia no topo da página. | O título corresponde ao primeiro item no momento da consulta. |
+| Pesquise quem ganhou o Nobel de Física de 2023 e envie um resumo curto por push. | A mensagem identifica os premiados e o motivo do prêmio. O envio aguarda aprovação. |
+| Pesquise três fornecedores de uma tecnologia à minha escolha. | Se a tecnologia não foi informada, o assistente pergunta qual é. Após a resposta, apresenta três fornecedores com preços, características e fontes. |
+| Compare três plataformas para execução de modelos de IA, salve um relatório em Markdown e me avise por push ao terminar. | O relatório compara preços, vantagens e desvantagens e recomenda uma opção. O aviso é enviado após aprovação. |
 
-```json
-{
-  "approved": false,
-  "feedback": ["Falta comparar os preços."]
-}
-```
+Como variação do pedido de ajuda, imagine uma pesquisa no Expedia que exija login, CAPTCHA ou autenticação de dois fatores. O usuário pode concluir essa etapa no navegador e avisar o Sidekick para continuar.
 
-Se reprovado, o feedback deve voltar ao Sidekick para uma nova tentativa. Se aprovado, a execução termina.
+## Critérios de conclusão
 
-## Fluxo esperado
+Demonstre uma tarefa de várias etapas com ferramentas reais. Use cenários complementares para verificar as condições que não ocorrerem nessa execução.
 
-```text
-Usuário
-  ↓
-Sidekick
-  ↓
-Planejamento / Todo List
-  ↓
-Ferramentas
-  ↓
-Resultado
-  ↓
-Evaluator
-  ├─ aprovado → concluir
-  └─ reprovado → feedback → Sidekick
-```
+- [ ] O usuário consegue informar o pedido e os critérios e acompanhar o plano até a avaliação final.
+- [ ] A pesquisa web, a consulta à Wikipédia, a navegação contínua e a leitura e escrita de arquivos funcionam com dados reais.
+- [ ] Uma notificação aprovada chega com o conteúdo exibido. Uma mensagem recusada não é enviada.
+- [ ] Após um pedido de ajuda, a resposta do usuário permite continuar o trabalho já iniciado.
+- [ ] E-mails e números de cartão fictícios ficam ocultos.
+- [ ] Após uma falha de ferramenta, o agente tenta outra abordagem ou explica o impedimento.
+- [ ] Um resultado incompleto gera uma correção orientada pelo feedback. Um resultado satisfatório encerra a tarefa.
+- [ ] Os limites de chamadas e tentativas são respeitados, com indicação das pendências quando o objetivo não é alcançado.
 
-## Demonstração
+## Sugestões técnicas opcionais
 
-Execute pelo menos uma tarefa que exija múltiplas etapas e uso real das ferramentas.
+A arquitetura, as bibliotecas e os serviços ficam a seu critério.
 
-Exemplo:
-
-```text
-Tarefa:
-Pesquise três plataformas para execução de modelos de IA
-e produza um relatório comparativo.
-
-Critérios:
-- comparar pelo menos três opções;
-- incluir preços;
-- apresentar vantagens e desvantagens;
-- salvar o relatório em Markdown;
-- enviar uma notificação ao concluir.
-```
-
-## Exemplos de aplicação do notebook
-
-Use os exemplos abaixo como referência para a demonstração ou para criar uma
-variação própria. Eles representam diferentes níveis do Sidekick:
-
-1. **Pesquisa rápida e notificação:** pesquisar quem ganhou o Nobel de Física
-   de 2023 e enviar um resumo curto por push notification.
-2. **Ação com aprovação humana:** solicitar o agendamento de uma reunião com
-   Sam na sexta-feira. O agente deve pausar antes de executar a ferramenta;
-   a pessoa pode aprovar, editar ou rejeitar a ação.
-3. **Consulta no navegador:** acessar o Hacker News e informar o título da
-   notícia que está no topo da página naquele momento.
-4. **Pesquisa comparativa com artefato:** procurar as três melhores opções de
-   voo de ida e volta entre Nova York e Londres, priorizando preço e depois
-   duração, salvar as opções e a recomendação em `flights.md` e notificar o
-   preço da escolha principal.
-5. **Intervenção humana no navegador:** iniciar uma pesquisa no Expedia e,
-   ao chegar à tela de login, pedir que a pessoa faça o login, captcha ou
-   autenticação de dois fatores na janela do navegador e depois continuar.
-
-Em tarefas que envolvam informação pessoal, confirme também que os e-mails de
-entrada e os números de cartão presentes nos resultados das ferramentas são
-redigidos antes de chegar ao modelo ou ao resultado final.
-
-## Exemplo de radação de aplicação
-
-Tarefa: Pesquise três plataformas para execução de modelos de IA e produza um relatório comparativo.
-
-Critérios de sucesso:
-
-- apresentar pelo menos três alternativas;
-- comparar preços;
-- apresentar vantagens e desvantagens;
-- produzir uma recomendação;
-- salvar o relatório em Markdown;
-- enviar uma notificação ao terminar.
-
-## Entregáveis
-
-Entregue:
-
-- código-fonte executável;
-- `README.md` com instruções de instalação e uso;
-- `.env.example` sem credenciais;
-- uma demonstração completa da execução.
-
-## Critério de conclusão
-
-O projeto estará completo quando demonstrar:
-
-`create_agent` + ferramentas + memória + Todo List + middleware + guardrails + limite de execução + Human-in-the-Loop + Evaluator independente.
-
-Na demonstração completa, mostre a Todo List durante a execução, o ponto de
-pausa e retomada, o artefato produzido, a notificação (quando aplicável) e a
-decisão do Evaluator. Se a avaliação reprovar o resultado, mostre pelo menos
-uma nova tentativa usando o feedback recebido.
-
-> **O usuário define a tarefa e o que significa sucesso. O Sidekick decide como executar o trabalho e continua até atingir esses critérios.**
+- **LangChain e LangGraph** — considere `create_agent`, `InMemorySaver` e, conforme a necessidade, `TodoListMiddleware`, `PIIMiddleware`, `ModelCallLimitMiddleware` e `HumanInTheLoopMiddleware`.
+- **Interface e integrações** — Gradio para a interface, Playwright para navegação, Serper para busca e Pushover para notificações. Se usar MCP, sessões persistentes podem ajudar a preservar o contexto.
+- **Testes adicionais** — experimente a proteção de dados também nos resultados das ferramentas. Para praticar aprovação, edição e rejeição, simule o pedido “Agende uma reunião com Sam na sexta-feira”. O agendamento é um exercício opcional.
